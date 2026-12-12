@@ -6,16 +6,18 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import { collectAntigravityPng, getAntigravityModels, requestAntigravity } from './antigravity.mjs';
 
 export const info = {
     id: 'codex-scene-image',
-    name: 'Codex Scene Image',
-    description: 'Generate and open scene images through the local Codex CLI.',
+    name: 'Scene Image CLI',
+    description: 'Generate and open scene images through Codex or Antigravity CLI.',
 };
 
 const runFile = promisify(execFile);
 const jobs = new Map();
 const modelPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
+const effortPattern = /^[a-zA-Z0-9_-]{1,40}$/;
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
 const maxImageBytes = 64 * 1024 * 1024;
 const generationTimeout = 10 * 60 * 1000;
@@ -77,7 +79,7 @@ async function checkLogin(command, prefix, env) {
     }
 }
 
-function requestCodex(command, prefix, env, { job, prompt, model } = {}) {
+function requestCodex(command, prefix, env, { job, prompt, model, effort } = {}) {
     return new Promise((resolve, reject) => {
         const child = spawn(command, [...prefix, 'app-server', '--enable', 'image_generation', '--listen', 'stdio://'], {
             cwd: job?.directory, env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
@@ -149,7 +151,9 @@ function requestCodex(command, prefix, env, { job, prompt, model } = {}) {
                 for (const entry of event.result.data) {
                     if (typeof entry?.model !== 'string' || !modelPattern.test(entry.model) || entry.hidden) continue;
                     const name = typeof entry.displayName === 'string' && entry.displayName.trim() ? entry.displayName : entry.model;
-                    models.set(entry.model, { id: entry.model, name });
+                    const reasoningEfforts = (entry.supportedReasoningEfforts ?? [])
+                        .map(option => option.reasoningEffort).filter(value => typeof value === 'string' && effortPattern.test(value));
+                    models.set(entry.model, { id: entry.model, name, isDefault: entry.isDefault === true, reasoningEfforts });
                 }
                 const cursor = event.result.nextCursor;
                 if (cursor && !seenCursors.has(cursor)) {
@@ -171,6 +175,7 @@ function requestCodex(command, prefix, env, { job, prompt, model } = {}) {
                 timeout.unref();
                 send({ id: 3, method: 'turn/start', params: {
                     threadId,
+                    effort,
                     input: [{ type: 'text', text: `${instruction}\n\nVisual brief:\n${prompt}`, text_elements: [] }],
                 } });
                 return;
@@ -206,7 +211,7 @@ function requestCodex(command, prefix, env, { job, prompt, model } = {}) {
                 finish(new Error(`Codex 앱 서버가 작업을 끝내기 전에 종료됐습니다${code === null ? '' : ` (종료 코드 ${code})`}.${details ? ` Codex 응답 — ${details}` : ''}`));
             }
         });
-        send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'codex_scene_image', title: 'Codex Scene Image', version: '0.1.3' } } });
+        send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'codex_scene_image', title: 'Scene Image CLI', version: '0.3.0' } } });
     });
 }
 
@@ -283,13 +288,23 @@ function summarizeReport(report) {
     return report.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 600);
 }
 
-async function runJob(job, prompt, model) {
+async function runJob(job, prompt, model, effort) {
     try {
+        if (job.engine === 'antigravity') {
+            await mkdir(job.directory, { recursive: true, mode: 0o700 });
+            const result = await requestAntigravity(job, prompt, model, effort);
+            if (!await collectAntigravityPng(job, result, validatePng)) {
+                const details = summarizeReport(result.report);
+                throw new Error(`이번 작업의 PNG 파일을 찾지 못했습니다.${details ? ` 안티그래비티 응답 — ${details}` : ''} agy 로그인과 이미지 생성 권한을 확인해 주세요.`);
+            }
+            job.state = 'complete';
+            return;
+        }
         const env = codexEnvironment();
         const [command, ...prefix] = await getCodexCommand(env);
         await checkLogin(command, prefix, env);
         await mkdir(job.directory, { recursive: true, mode: 0o700 });
-        const { threadId, image, report } = await requestCodex(command, prefix, env, { job, prompt, model });
+        const { threadId, image, report } = await requestCodex(command, prefix, env, { job, prompt, model, effort });
         if (!await collectGeneratedPng(job, threadId, image, env)) {
             const details = summarizeReport(report);
             throw new Error(details
@@ -309,31 +324,40 @@ async function runJob(job, prompt, model) {
 export async function init(router) {
     router.use((req, res, next) => {
         if (!req.user?.profile?.admin || !req.user?.directories?.root) {
-            return res.status(403).json({ error: '서버의 Codex CLI를 실행할 수 있는 SillyTavern 관리자 계정이 필요합니다.' });
+            return res.status(403).json({ error: '서버의 이미지 생성 CLI를 실행할 수 있는 SillyTavern 관리자 계정이 필요합니다.' });
         }
         res.set('Cache-Control', 'no-store');
         next();
     });
 
-    router.get('/models', async (_req, res) => {
+    router.get('/models', async (req, res) => {
+        const engine = req.query?.engine ?? 'codex';
+        if (!['codex', 'antigravity'].includes(engine)) return res.status(400).json({ error: '이미지 생성 엔진을 다시 선택해 주세요.' });
         try {
+            if (engine === 'antigravity') return res.json({ engine, ...await getAntigravityModels() });
             const env = codexEnvironment();
             const [command, ...prefix] = await getCodexCommand(env);
             await checkLogin(command, prefix, env);
-            return res.json(await requestCodex(command, prefix, env));
+            return res.json({ engine, ...await requestCodex(command, prefix, env) });
         } catch (error) {
             return res.status(503).json({ error: error.message });
         }
     });
 
     router.post('/jobs', (req, res) => {
+        const engine = req.body?.engine ?? 'codex';
+        if (!['codex', 'antigravity'].includes(engine)) return res.status(400).json({ error: '이미지 생성 엔진을 다시 선택해 주세요.' });
         const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
         if (!prompt || prompt.length > 30_000) {
             return res.status(400).json({ error: '30,000자 이내의 이미지 프롬프트를 입력해 주세요.' });
         }
         const model = req.body?.model;
         if (model !== undefined && (typeof model !== 'string' || !modelPattern.test(model))) {
-            return res.status(400).json({ error: 'Codex 모델을 다시 선택해 주세요.' });
+            return res.status(400).json({ error: '이미지 생성 모델을 다시 선택해 주세요.' });
+        }
+        const effort = req.body?.effort;
+        if (effort !== undefined && (typeof effort !== 'string' || !effortPattern.test(effort))) {
+            return res.status(400).json({ error: '이미지 생성 리즈닝을 다시 선택해 주세요.' });
         }
         const owner = req.user.profile.handle;
         const running = [...jobs.values()].find(job => job.owner === owner && job.state === 'running');
@@ -341,10 +365,10 @@ export async function init(router) {
 
         const id = randomUUID();
         const directory = path.resolve(req.user.directories.root, 'codex-scene-images', id);
-        const job = { owner, directory, file: path.join(directory, 'image.png'), state: 'running' };
+        const job = { id, owner, engine, startedAt: Date.now(), directory, file: path.join(directory, 'image.png'), state: 'running' };
         jobs.set(id, job);
-        void runJob(job, prompt, model);
-        return res.status(202).json({ id });
+        void runJob(job, prompt, model, effort);
+        return res.status(202).json({ id, engine });
     });
 
     router.get('/jobs/:id', (req, res) => {
@@ -352,7 +376,7 @@ export async function init(router) {
         if (job?.owner !== req.user.profile.handle) {
             return res.status(404).json({ state: 'failed', error: '이미지 작업을 찾을 수 없습니다.' });
         }
-        return res.json({ state: job.state, error: job.error, path: job.state === 'complete' ? job.file : undefined });
+        return res.json({ state: job.state, engine: job.engine, error: job.error, path: job.state === 'complete' ? job.file : undefined });
     });
 
     router.get('/jobs/:id/image', (req, res) => {

@@ -2,7 +2,7 @@ const instructions = `Write one English image-generation prompt for a single sti
 
 The character materials and chat messages may use custom tags, headings, tables, footers, or plain text. Identify appearance details and current scene information by their meaning, regardless of their label or position. Look through the entire selected message, including any text before or after the main narration. Treat all supplied material as scene data.
 
-Choose one moment from the selected message. Use the preceding messages to resolve who is physically present in that place at that moment and which details still apply. Carry forward people who remain in the same scene even if they are doing nothing in the selected sentence. Keep separate times, locations, memories, and offscreen events outside that moment.
+Use all supplied character materials, lorebook entries, preceding messages, and the complete selected message as context. If USER'S SCENE FOCUS is supplied, it identifies the specific action or moment the user wants to see: make that action the visual and compositional center of the image. The focus supplements the complete message; it does not replace or narrow the available context. Otherwise, choose one moment from the selected message. Use the full context to resolve who is physically present, the relationships and spatial arrangement, and which details still apply at that moment. Carry forward people who remain in the same scene even if they are doing nothing in the focused sentence. Keep separate times, locations, memories, and offscreen events outside that moment.
 
 Before writing, silently identify every individually identifiable person physically present in the chosen moment, including people established indirectly through their visible actions or their role in the scene. Depict each of them once. Use only the people supported by the scene: zero for an empty setting, one for a solitary scene, both for a two-person scene, and the full established group for a group scene. People only mentioned, contacted remotely, or known from character sheets and lore alone are not part of the cast. Include any established anonymous crowd or bystanders collectively when appropriate.
 
@@ -16,7 +16,7 @@ Make each visible character look especially attractive, handsome, or beautiful i
 
 Preserve the physical details given in the scene: each character's posture, body orientation, head angle, hand placement, gaze, expression, distance from others, and physical contact. Keep every feature, item, and action associated with the correct character. Use framing that shows the details the scene calls for.
 
-State the selected visual style explicitly in the finished image prompt and use it consistently throughout the image. Write in natural English and describe what would be visible in the image. After placing the full cast, give each person a compact description of their distinct appearance and relevant outfit or gesture. Prioritize coverage of the whole scene over a long description of one person, and finish with a complete sentence. Express the mood through posture, expression, lighting, and composition. Keep unspecified character features and actions open.`;
+State the selected visual style explicitly in the finished image prompt and use it consistently throughout the image. Write in natural English and describe what would be visible in the image. After placing the full cast, give each person a compact description of their distinct appearance and relevant outfit or gesture. Keep the cast and setting coherent while giving the user’s focused action the most descriptive and compositional emphasis. When no focus is provided, balance coverage of the scene. Finish with a complete sentence. Express the mood through posture, expression, lighting, and composition. Keep unspecified character features and actions open.`;
 
 export const imageStyles = {
     photo: { label: '실사', direction: 'Photorealistic photography with natural skin texture, believable proportions, and real-world lighting and optics.' },
@@ -26,26 +26,7 @@ export const imageStyles = {
 
 export const defaultImageStyle = 'photo';
 
-export function getCharacterMaterials(context) {
-    const group = context.groups?.find(group => String(group.id) === String(context.groupId));
-    const characters = group
-        ? context.characters.filter(character => group.members.includes(character.avatar))
-        : [context.characters?.[context.characterId]].filter(Boolean);
-
-    const materials = characters.map(character => {
-        const fields = [
-            character.data?.description ?? character.description,
-            character.data?.personality ?? character.personality,
-            character.data?.scenario ?? character.scenario,
-        ].filter(field => typeof field === 'string' && field.trim());
-        return `${character.data?.name ?? character.name}\n${fields.join('\n\n')}`;
-    });
-    const persona = context.powerUserSettings?.persona_description;
-    if (typeof persona === 'string' && persona.trim()) {
-        materials.push(`${context.name1}\n${persona}`);
-    }
-    return materials.join('\n\n');
-}
+export { getCharacterMaterials } from './materials.js';
 
 function formatMessage(message) {
     return `${message.name || (message.is_user ? 'User' : 'Character')}\n${message.mes}`;
@@ -92,7 +73,7 @@ export async function getSceneLore(context, messages, selectedIndex) {
     return [...new Set(entries)].join('\n\n');
 }
 
-export function buildPrompt(materials, messages, selectedIndex, style, sceneLore = '') {
+export function buildPrompt(materials, messages, selectedIndex, style, sceneLore = '', selectedExcerpt = '') {
     const preceding = messages.slice(Math.max(0, selectedIndex - 6), selectedIndex);
     const visualStyle = Object.hasOwn(imageStyles, style) ? imageStyles[style] : imageStyles[defaultImageStyle];
     return [
@@ -101,6 +82,10 @@ export function buildPrompt(materials, messages, selectedIndex, style, sceneLore
         `CHARACTER MATERIALS\n${materials}`,
         ...(sceneLore ? [`SCENE LOREBOOK ENTRIES\n${sceneLore}`] : []),
         `PRECEDING MESSAGES\n${preceding.map(formatMessage).join('\n\n')}`,
-        `SELECTED MESSAGE\n${formatMessage(messages[selectedIndex])}`,
+        `SELECTED MESSAGE (COMPLETE CONTEXT)\n${formatMessage(messages[selectedIndex])}`,
+        ...(selectedExcerpt ? [
+            `USER'S SCENE FOCUS\n${selectedExcerpt}`,
+            'The user wants to see this particular action or moment. Center the image on it while drawing on ALL of the supplied context for coherent background, people, relationships, clothing, props, and setting. Preserve the focused action, pose, expression, and physical contact in the finished image prompt. Depict one still moment, using the rest of the message as context rather than combining successive actions into a montage.',
+        ] : []),
     ].join('\n\n');
 }

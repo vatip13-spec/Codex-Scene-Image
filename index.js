@@ -1,4 +1,5 @@
 import { buildPrompt, defaultImageStyle, getCharacterMaterials, getSceneLore, imageStyles } from './prompt.js';
+import { buildAlignmentPrompt, getMappedSelection, getMessageVariants, readAlignedSelection } from './selection.js';
 
 const pluginUrl = '/api/plugins/codex-scene-image';
 const menuId = 'codex-scene-image-menu';
@@ -32,6 +33,23 @@ function createDialog() {
         <label class="codex-scene-label">기준 메시지
             <select class="text_pole" data-scene></select>
         </label>
+        <div class="codex-scene-profile-row">
+            <button type="button" class="menu_button" data-refine>미세선택</button>
+            <button type="button" class="menu_button" data-reset-selection hidden>중점 장면 해제</button>
+        </div>
+        <section data-selection-panel hidden>
+            <label class="codex-scene-label">표시할 메시지
+                <select class="text_pole" data-selection-variant></select>
+            </label>
+            <label class="codex-scene-label">장면 선택
+                <textarea class="text_pole" data-selection-text rows="12" readonly></textarea>
+            </label>
+            <small>원하는 부분을 드래그하거나 길게 눌러 선택한 뒤 아래 버튼을 누르세요. 메시지 전체와 배경정보를 함께 전달하며, 선택한 동작을 중점 장면으로 지정합니다.</small>
+            <button type="button" class="menu_button" data-apply-selection>선택한 장면 적용</button>
+        </section>
+        <label class="codex-scene-label" data-selected-panel hidden>중점적으로 표현할 장면의 원문
+            <textarea class="text_pole" data-selected-source rows="5" readonly></textarea>
+        </label>
         <label class="codex-scene-label">이미지 스타일
             <select class="text_pole" data-image-style></select>
         </label>
@@ -53,11 +71,21 @@ function createDialog() {
         <label class="codex-scene-label">한국어 번역 (검수용)
             <textarea class="text_pole" data-korean rows="6"></textarea>
         </label>
+        <button type="button" class="menu_button" data-rewrite>수정한 한국어를 영어에 반영</button>
         <small>이미지 생성에는 위쪽 영어 프롬프트를 사용합니다.</small>
-        <label class="codex-scene-label">Codex 모델
+        <label class="codex-scene-label">이미지 생성 엔진
+            <select class="text_pole" data-engine>
+                <option value="codex">Codex</option>
+                <option value="antigravity">안티그래비티</option>
+            </select>
+        </label>
+        <label class="codex-scene-label"><span data-model-label>Codex 모델</span>
             <select class="text_pole" data-codex-model>
                 <option value="">Codex 기본값</option>
             </select>
+        </label>
+        <label class="codex-scene-label"><span data-reasoning-label>Codex 리즈닝</span>
+            <select class="text_pole" data-reasoning></select>
         </label>
         <small data-model-status role="status" hidden></small>
         <button type="button" class="menu_button" data-generate>이미지 생성</button>
@@ -83,6 +111,14 @@ function openDialog() {
 function initializeDialog() {
     const dialog = createDialog();
     const scene = dialog.querySelector('[data-scene]');
+    const refine = dialog.querySelector('[data-refine]');
+    const selectionPanel = dialog.querySelector('[data-selection-panel]');
+    const selectionText = dialog.querySelector('[data-selection-text]');
+    const selectionVariant = dialog.querySelector('[data-selection-variant]');
+    const applySelection = dialog.querySelector('[data-apply-selection]');
+    const resetSelection = dialog.querySelector('[data-reset-selection]');
+    const selectedPanel = dialog.querySelector('[data-selected-panel]');
+    const selectedSource = dialog.querySelector('[data-selected-source]');
     const imageStyle = dialog.querySelector('[data-image-style]');
     imageStyle.replaceChildren(...Object.entries(imageStyles).map(([id, style]) => new Option(style.label, id)));
     const draft = dialog.querySelector('[data-draft]');
@@ -91,63 +127,180 @@ function initializeDialog() {
     const profile = dialog.querySelector('[data-profile]');
     const translate = dialog.querySelector('[data-translate]');
     const korean = dialog.querySelector('[data-korean]');
+    const rewrite = dialog.querySelector('[data-rewrite]');
+    const engine = dialog.querySelector('[data-engine]');
     const model = dialog.querySelector('[data-codex-model]');
     const modelStatus = dialog.querySelector('[data-model-status]');
+    const reasoning = dialog.querySelector('[data-reasoning]');
     const generate = dialog.querySelector('[data-generate]');
     const status = dialog.querySelector('[data-status]');
     const preview = dialog.querySelector('[data-preview]');
     let messages = [];
-    let materials = '';
     let chatKey;
     let busy = false;
     let imageJob;
     let loadingModels = false;
-    let modelsLoaded = false;
+    let loadedEngine;
+    let modelRequest = 0;
+    let availableModels = [];
+    let selectedExcerpt = '';
+    let selectionRange;
+    let selectionTexts;
+    let messageVariants;
+    const messageIds = new WeakMap();
+    let translationEnglish = '';
+    let translationKorean = '';
 
     function refreshButtons() {
         draft.disabled = busy || !messages.length;
+        refine.disabled = busy || !messages.length;
+        applySelection.disabled = busy;
+        selectionVariant.disabled = busy;
+        resetSelection.disabled = busy;
         translate.disabled = busy || !english.value.trim() || !profile.value;
+        rewrite.disabled = busy || !korean.value.trim() || !profile.value;
         generate.disabled = busy || !english.value.trim();
         scene.disabled = busy || !messages.length;
         imageStyle.disabled = busy;
         draftProfile.disabled = busy || draftProfile.options.length < 2;
         profile.disabled = busy || profile.options.length < 2;
-        model.disabled = busy || loadingModels || model.options.length < 2;
+        engine.disabled = busy || Boolean(imageJob);
+        model.disabled = busy || Boolean(imageJob) || loadingModels || model.options.length < 2;
+        reasoning.disabled = busy || Boolean(imageJob) || loadingModels || reasoning.options.length < 2;
         english.readOnly = busy;
         korean.readOnly = busy;
     }
 
-    async function loadModels() {
-        if (modelsLoaded || loadingModels) return;
-        const context = SillyTavern.getContext();
-        const saved = context.extensionSettings?.[settingsKey]?.codexModel;
-        model.replaceChildren(new Option('Codex 기본값', ''));
+    function updateReasoning() {
+        const entry = model.value ? availableModels.find(entry => entry.id === model.value)
+            : availableModels.find(entry => entry.isDefault);
+        const settings = SillyTavern.getContext().extensionSettings?.[settingsKey];
+        const saved = engine.value === 'codex' ? settings?.reasoningByModel?.[model.value]
+            : settings?.antigravityReasoningByModel?.[model.value];
+        reasoning.replaceChildren(
+            new Option('모델 기본값', ''),
+            ...(entry?.reasoningEfforts ?? []).map(effort => new Option(effort, effort)),
+        );
+        reasoning.value = entry?.reasoningEfforts?.includes(saved) ? saved : '';
+        refreshButtons();
+    }
+
+    function engineLabel() {
+        return engine.value === 'antigravity' ? '안티그래비티' : 'Codex';
+    }
+
+    function savedModelKey() {
+        return engine.value === 'antigravity' ? 'antigravityModel' : 'codexModel';
+    }
+
+    async function loadModels(force = false) {
+        if (!force && (loadedEngine === engine.value || loadingModels)) return;
+        const currentEngine = engine.value;
+        const label = engineLabel();
+        const token = ++modelRequest;
+        const saved = SillyTavern.getContext().extensionSettings?.[settingsKey]?.[savedModelKey()];
+        dialog.querySelector('[data-model-label]').textContent = `${label} 모델`;
+        dialog.querySelector('[data-reasoning-label]').textContent = `${label} 리즈닝`;
+        availableModels = [];
+        model.replaceChildren(new Option(`${label} 기본값`, ''));
         if (saved) model.add(new Option(saved, saved, true, true));
         loadingModels = true;
         modelStatus.hidden = false;
-        modelStatus.textContent = 'Codex 모델 목록을 불러오는 중…';
-        refreshButtons();
+        modelStatus.textContent = `${label} 모델 목록을 불러오는 중…`;
+        updateReasoning();
         try {
-            const result = await request('/models');
-            model.replaceChildren(
-                new Option('Codex 기본값', ''),
-                ...result.models.map(item => new Option(item.name, item.id)),
-            );
-            if (result.models.some(item => item.id === saved)) {
-                model.value = saved;
-            } else if (saved) {
-                modelStatus.textContent = `저장한 모델(${saved})이 목록에 없어 Codex 기본값이 선택됐습니다.`;
-            }
-            if (!result.models.length) modelStatus.textContent = '선택할 모델이 없어 Codex 기본값을 사용합니다.';
-            modelStatus.hidden = Boolean(result.models.length && (!saved || model.value));
-            modelsLoaded = true;
+            const result = await request(`/models?engine=${encodeURIComponent(currentEngine)}`);
+            if (token !== modelRequest || engine.value !== currentEngine) return;
+            if (result.engine !== currentEngine) throw new Error('서버 플러그인을 v0.3.0으로 업데이트하고 서버를 재시작해 주세요.');
+            if (!Array.isArray(result.models)) throw new Error('모델 목록을 읽지 못했습니다.');
+            availableModels = result.models;
+            model.replaceChildren(new Option(`${label} 기본값`, ''),
+                ...result.models.map(item => new Option(item.name, item.id)));
+            if (result.models.some(item => item.id === saved)) model.value = saved;
+            const warning = result.warning || (saved && !model.value
+                ? `저장한 모델(${saved})이 목록에 없어 ${label} 기본값이 선택됐습니다.`
+                : !result.models.length ? `선택할 모델이 없어 ${label} 기본값을 사용합니다.` : '');
+            modelStatus.textContent = warning;
+            modelStatus.hidden = !warning;
+            loadedEngine = currentEngine;
+            updateReasoning();
         } catch (error) {
-            modelStatus.textContent = `모델 목록을 가져오지 못했습니다. ${error.message}`;
+            if (token !== modelRequest || engine.value !== currentEngine) return;
+            modelStatus.textContent = `${label} 모델 목록을 가져오지 못했습니다. ${error.message}`;
         } finally {
-            loadingModels = false;
-            refreshButtons();
+            if (token === modelRequest) {
+                loadingModels = false;
+                refreshButtons();
+            }
         }
     }
+
+    async function askDraft(context, prompt, maxTokens = draftResponseLength) {
+        const response = draftProfile.value
+            ? (await context.ConnectionManagerRequestService.sendRequest(draftProfile.value, [
+                { role: 'user', content: prompt },
+            ], maxTokens, { extractData: true, includePreset: true, stream: false }))?.content
+            : await context.generateRaw({ prompt, api: context.mainApi, trimNames: false, responseLength: maxTokens });
+        const text = typeof response === 'string' ? response.trim() : '';
+        if (!text) throw new Error('프롬프트 작성 모델이 빈 응답을 반환했습니다.');
+        return text;
+    }
+
+    function clearSelection() {
+        selectedExcerpt = '';
+        selectionRange = undefined;
+        selectedSource.value = '';
+        selectedPanel.hidden = true;
+        resetSelection.hidden = true;
+        selectionPanel.hidden = true;
+    }
+
+    scene.onchange = clearSelection;
+    resetSelection.onclick = clearSelection;
+    refine.onclick = () => {
+        const message = messages[Number(scene.value)];
+        const rendered = document.querySelector(`#chat .mes[mesid="${messageIds.get(message)}"] .mes_text`);
+        messageVariants = getMessageVariants(message, rendered?.innerText ?? '');
+        selectionVariant.replaceChildren(
+            ...messageVariants.candidates.map((candidate, index) => new Option(candidate.label, String(index))),
+            new Option('원문', 'source'),
+            new Option('번역문 직접 붙여넣기', 'paste'),
+        );
+        setSelectionText();
+        selectionRange = undefined;
+        selectionPanel.hidden = false;
+        selectionText.focus();
+    };
+    function setSelectionText() {
+        const candidate = messageVariants.candidates[Number(selectionVariant.value)];
+        const text = selectionVariant.value === 'source' ? messageVariants.source : candidate?.text ?? '';
+        selectionTexts = { source: messageVariants.source, display: text, sourceMap: candidate?.sourceMap };
+        selectionText.value = text;
+        selectionText.readOnly = selectionVariant.value !== 'paste';
+        selectionRange = undefined;
+    }
+    selectionVariant.onchange = setSelectionText;
+    selectionText.oninput = () => {
+        selectionTexts.display = selectionText.value;
+        selectionTexts.sourceMap = undefined;
+        selectionRange = undefined;
+    };
+    selectionText.addEventListener('select', () => {
+        selectionRange = { start: selectionText.selectionStart, end: selectionText.selectionEnd };
+    });
+    applySelection.onclick = () => run('선택한 장면의 원문을 확인하고 있습니다…', async () => {
+        const texts = selectionTexts;
+        const { start, end } = selectionRange ?? { start: selectionText.selectionStart, end: selectionText.selectionEnd };
+        if (end <= start) throw new Error('이미지로 만들 부분을 먼저 선택해 주세요.');
+        const source = getMappedSelection(texts, start, end)
+            || readAlignedSelection(await askDraft(SillyTavern.getContext(), buildAlignmentPrompt(texts, start, end)), texts.source);
+        selectedExcerpt = source;
+        selectedSource.value = source;
+        selectedPanel.hidden = false;
+        resetSelection.hidden = false;
+        selectionPanel.hidden = true;
+        return '선택한 원문을 확인한 뒤 이미지 프롬프트 받기를 누르세요.';
+    });
 
     async function run(label, action) {
         if (busy) return;
@@ -169,18 +322,14 @@ function initializeDialog() {
     draft.onclick = () => run('이미지 프롬프트를 작성하고 있습니다…', async () => {
         const context = SillyTavern.getContext();
         const selectedIndex = Number(scene.value);
+        const materials = await getCharacterMaterials(context);
+        if (SillyTavern.getContext().chat !== context.chat) throw new Error('채팅이 변경되었습니다. 창을 다시 열어 주세요.');
         const sceneLore = await getSceneLore(context, messages, selectedIndex);
-        const prompt = buildPrompt(materials, messages, selectedIndex, imageStyle.value, sceneLore);
-        const profileId = draftProfile.value;
-        const response = profileId
-            ? (await context.ConnectionManagerRequestService.sendRequest(profileId, [
-                { role: 'user', content: prompt },
-            ], draftResponseLength, { extractData: true, includePreset: true, stream: false }))?.content
-            : await context.generateRaw({ prompt, api: context.mainApi, trimNames: false, responseLength: draftResponseLength });
-        const text = typeof response === 'string' ? response.trim() : '';
-        if (!text) throw new Error('프롬프트 작성 모델이 빈 응답을 반환했습니다.');
-        english.value = text;
+        const prompt = buildPrompt(materials, messages, selectedIndex, imageStyle.value, sceneLore, selectedExcerpt);
+        english.value = await askDraft(context, prompt);
         korean.value = '';
+        translationEnglish = '';
+        translationKorean = '';
         return '영어 프롬프트를 작성했습니다.';
     });
 
@@ -193,11 +342,31 @@ function initializeDialog() {
         const translation = result?.content?.trim();
         if (!translation) throw new Error('번역 모델이 빈 응답을 반환했습니다.');
         korean.value = translation;
+        translationEnglish = english.value;
+        translationKorean = translation;
         return '번역했습니다. 아래 텍스트를 직접 수정할 수 있습니다.';
     });
 
-    generate.onclick = () => run('Codex에서 이미지를 생성하고 있습니다…', async () => {
-        if (!imageJob) imageJob = (await request('/jobs', { prompt: english.value, model: model.value || undefined })).id;
+    rewrite.onclick = () => run('수정한 한국어를 영어 프롬프트에 반영하고 있습니다…', async () => {
+        const context = SillyTavern.getContext();
+        const hasBaseline = translationEnglish === english.value && translationKorean;
+        const instruction = hasBaseline
+            ? 'Update CURRENT ENGLISH to reflect the edits between ORIGINAL KOREAN and EDITED KOREAN. Keep English wording for unchanged details. Preserve every edit, name, visual detail, and chosen style. Return only the complete updated English image prompt.'
+            : 'Translate EDITED KOREAN faithfully into a complete English image-generation prompt. Use CURRENT ENGLISH as a reference for names and style, while applying the edited Korean content. Return only the English prompt.';
+        const result = await context.ConnectionManagerRequestService.sendRequest(profile.value, [
+            { role: 'system', content: instruction },
+            { role: 'user', content: JSON.stringify({ currentEnglish: english.value, originalKorean: hasBaseline ? translationKorean : undefined, editedKorean: korean.value }) },
+        ], draftResponseLength, { extractData: true, includePreset: true, stream: false });
+        const text = result?.content?.trim();
+        if (!text) throw new Error('번역 모델이 빈 응답을 반환했습니다.');
+        english.value = text;
+        translationEnglish = text;
+        translationKorean = korean.value;
+        return '한국어 수정 내용을 영어 프롬프트에 반영했습니다.';
+    });
+
+    generate.onclick = () => run(`${engineLabel()}에서 이미지를 생성하고 있습니다…`, async () => {
+        if (!imageJob) imageJob = (await request('/jobs', { engine: engine.value, prompt: english.value, model: model.value || undefined, effort: reasoning.value || undefined })).id;
         for (;;) {
             let result;
             try {
@@ -227,6 +396,7 @@ function initializeDialog() {
     });
 
     english.oninput = refreshButtons;
+    korean.oninput = refreshButtons;
     function saveSetting(name, value) {
         const context = SillyTavern.getContext();
         context.extensionSettings[settingsKey] ??= {};
@@ -240,9 +410,20 @@ function initializeDialog() {
         saveSetting('translationProfile', profile.value);
         refreshButtons();
     };
+    engine.onchange = () => {
+        saveSetting('engine', engine.value);
+        loadedEngine = undefined;
+        void loadModels(true);
+    };
     model.onchange = () => {
-        saveSetting('codexModel', model.value);
-        if (modelsLoaded) modelStatus.hidden = true;
+        saveSetting(savedModelKey(), model.value);
+        updateReasoning();
+        if (loadedEngine === engine.value) modelStatus.hidden = true;
+    };
+    reasoning.onchange = () => {
+        const settings = SillyTavern.getContext().extensionSettings?.[settingsKey];
+        const key = engine.value === 'codex' ? 'reasoningByModel' : 'antigravityReasoningByModel';
+        saveSetting(key, { ...settings?.[key], [model.value]: reasoning.value });
     };
     dialog.querySelectorAll('[data-close]').forEach(button => {
         button.onclick = () => dialog.close();
@@ -260,6 +441,7 @@ function initializeDialog() {
                     // The optional built-in Connection Profiles extension may be disabled.
                 }
                 const settings = context.extensionSettings?.[settingsKey];
+                engine.value = settings?.engine === 'antigravity' ? 'antigravity' : 'codex';
                 imageStyle.value = Object.hasOwn(imageStyles, settings?.imageStyle) ? settings.imageStyle : defaultImageStyle;
                 for (const [select, label, saved] of [
                     [draftProfile, '현재 RP 모델', settings?.draftProfile],
@@ -272,18 +454,24 @@ function initializeDialog() {
                 if (key !== chatKey) {
                     english.value = '';
                     korean.value = '';
+                    translationEnglish = '';
+                    translationKorean = '';
                     status.textContent = '';
                     preview.hidden = true;
                     chatKey = key;
                 }
-                materials = getCharacterMaterials(context);
-                messages = (context.chat ?? []).filter(message => !message.is_system && typeof message.mes === 'string' && message.mes.trim());
+                clearSelection();
+                messages = (context.chat ?? []).filter((message, index) => {
+                    messageIds.set(message, index);
+                    return !message.is_system && typeof message.mes === 'string' && message.mes.trim();
+                });
                 scene.replaceChildren(...messages.map((message, index) => new Option(
                     `${message.name || '메시지'} · ${message.mes.replace(/\s+/g, ' ').trim().slice(0, 90)}`, index,
                 )).reverse());
                 if (!messages.length) scene.add(new Option('선택할 메시지가 없습니다', ''));
             }
             refreshButtons();
+            updateReasoning();
             dialog.showModal();
             void loadModels();
         },
@@ -297,7 +485,7 @@ function mountMenu() {
     button.type = 'button';
     button.id = menuId;
     button.className = 'list-group-item flex-container flexGap5';
-    button.innerHTML = '<span class="fa-solid fa-image" aria-hidden="true"></span><span>이미지 생성 (Codex)</span>';
+    button.innerHTML = '<span class="fa-solid fa-image" aria-hidden="true"></span><span>이미지 생성 (CLI)</span>';
     button.addEventListener('click', openDialog);
     menu.append(button);
     return true;

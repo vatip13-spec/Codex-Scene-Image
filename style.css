@@ -21,6 +21,8 @@
 
 .codex-scene-dialog[open] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.65rem; }
 .codex-scene-dialog::backdrop { background: rgb(0 0 0 / 65%); }
+.codex-scene-dialog [hidden] { display: none !important; }
+.codex-scene-dialog [data-selection-panel] { display: grid; gap: 0.65rem; }
 .codex-scene-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
 .codex-scene-header h2 { margin: 0; }
 .codex-scene-profile-row { display: flex; flex-wrap: wrap; align-items: end; gap: 0.65rem; }

@@ -1,6 +1,6 @@
 {
-  "display_name": "Codex 장면 이미지",
-  "version": "0.1.9",
+  "display_name": "장면 이미지 CLI",
+  "version": "0.3.0",
   "loading_order": 20,
   "js": "index.js",
   "css": "style.css"
