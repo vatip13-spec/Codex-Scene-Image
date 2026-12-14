@@ -1,5 +1,6 @@
 import { buildPrompt, defaultImageStyle, getCharacterMaterials, getSceneLore, imageStyles } from './prompt.js';
 import { buildAlignmentPrompt, getMappedSelection, getMessageVariants, readAlignedSelection } from './selection.js';
+import { createReferences } from './references.js';
 
 const pluginUrl = '/api/plugins/codex-scene-image';
 const menuId = 'codex-scene-image-menu';
@@ -27,76 +28,138 @@ function createDialog() {
     dialog.setAttribute('aria-labelledby', 'codex-scene-title');
     dialog.innerHTML = `
         <header class="codex-scene-header">
-            <h2 id="codex-scene-title">장면 이미지 생성</h2>
-            <button type="button" class="menu_button" data-close aria-label="닫기">닫기</button>
+            <div class="codex-scene-header-title">
+                <span class="fa-solid fa-image" aria-hidden="true"></span>
+                <h2 id="codex-scene-title">장면 이미지 생성</h2>
+            </div>
+            <button type="button" class="menu_button codex-scene-icon-btn" data-close aria-label="닫기">✕</button>
         </header>
-        <label class="codex-scene-label">기준 메시지
-            <select class="text_pole" data-scene></select>
-        </label>
-        <div class="codex-scene-profile-row">
-            <button type="button" class="menu_button" data-refine>미세선택</button>
-            <button type="button" class="menu_button" data-reset-selection hidden>중점 장면 해제</button>
+
+        <div class="codex-scene-body">
+            <section class="codex-scene-section">
+                <div class="codex-scene-section-head">
+                    <h3>1. 장면 &amp; 스타일</h3>
+                </div>
+                <div class="codex-scene-inline-row">
+                    <label class="codex-scene-label codex-scene-grow">기준 메시지
+                        <select class="text_pole" data-scene></select>
+                    </label>
+                    <button type="button" class="menu_button" data-refine>미세선택</button>
+                </div>
+
+                <div class="codex-scene-subpanel" data-selection-panel hidden>
+                    <div class="codex-scene-subpanel-head">
+                        <label class="codex-scene-label codex-scene-grow">표시할 메시지
+                            <select class="text_pole" data-selection-variant></select>
+                        </label>
+                        <button type="button" class="menu_button codex-scene-btn-sm codex-scene-btn-ghost" data-close-selection>취소</button>
+                    </div>
+                    <label class="codex-scene-label">장면 선택
+                        <textarea class="text_pole" data-selection-text rows="10" readonly></textarea>
+                    </label>
+                    <div class="codex-scene-subpanel-foot">
+                        <small class="codex-scene-hint">원하는 부분을 드래그하거나 길게 눌러 선택한 뒤 적용하세요. 메시지 전체와 배경정보를 함께 전달하며, 선택한 동작을 중점 장면으로 지정합니다.</small>
+                        <button type="button" class="menu_button codex-scene-btn-accent" data-apply-selection>선택한 장면 적용</button>
+                    </div>
+                </div>
+
+                <div class="codex-scene-focus-box" data-selected-panel hidden>
+                    <div class="codex-scene-focus-head">
+                        <span class="codex-scene-focus-label">중점적으로 표현할 장면의 원문</span>
+                        <button type="button" class="menu_button codex-scene-btn-sm codex-scene-btn-ghost" data-reset-selection hidden>중점 장면 해제</button>
+                    </div>
+                    <textarea class="text_pole" data-selected-source rows="3" readonly aria-label="중점적으로 표현할 장면의 원문"></textarea>
+                </div>
+
+                <div class="codex-scene-grid-2">
+                    <div class="codex-scene-label">
+                        <span>이미지 스타일</span>
+                        <select class="text_pole" data-image-style hidden></select>
+                        <div class="codex-scene-segmented" data-style-group role="radiogroup" aria-label="이미지 스타일"></div>
+                    </div>
+                    <label class="codex-scene-label">프롬프트 작성용 연결 프로필
+                        <select class="text_pole" data-draft-profile></select>
+                    </label>
+                </div>
+
+                <div class="codex-scene-step-actions">
+                    <button type="button" class="menu_button codex-scene-btn-accent" data-draft>이미지 프롬프트 받기</button>
+                </div>
+            </section>
+
+            <section class="codex-scene-section">
+                <div class="codex-scene-section-head">
+                    <h3>2. 프롬프트 &amp; 한국어 검수</h3>
+                    <small class="codex-scene-hint">이미지 생성에는 영어 프롬프트를 사용합니다.</small>
+                </div>
+
+                <div class="codex-scene-prompt-grid">
+                    <div class="codex-scene-pane">
+                        <div class="codex-scene-pane-head">
+                            <label class="codex-scene-pane-title" for="codex-scene-english">영어 이미지 프롬프트</label>
+                            <span class="codex-scene-badge" data-active="true">생성 기준</span>
+                        </div>
+                        <textarea id="codex-scene-english" class="text_pole" data-english rows="7" spellcheck="false" placeholder="위에서 '이미지 프롬프트 받기'를 누르거나 영어 프롬프트를 직접 입력하세요."></textarea>
+                    </div>
+
+                    <div class="codex-scene-pane">
+                        <div class="codex-scene-pane-head">
+                            <label class="codex-scene-pane-title" for="codex-scene-korean">한국어 번역 (검수용)</label>
+                            <select class="text_pole codex-scene-compact-select" data-profile aria-label="번역용 연결 프로필"></select>
+                        </div>
+                        <textarea id="codex-scene-korean" class="text_pole" data-korean rows="7" placeholder="번역하기로 내용을 검수하고, 수정한 뒤 영어 프롬프트에 반영할 수 있습니다."></textarea>
+                    </div>
+                </div>
+
+                <div class="codex-scene-prompt-actions">
+                    <button type="button" class="menu_button" data-translate>영어 → 한국어 번역</button>
+                    <button type="button" class="menu_button" data-rewrite>수정한 한국어 → 영어 반영</button>
+                </div>
+            </section>
+
+            <div data-reference-host></div>
+
+            <section class="codex-scene-section">
+                <div class="codex-scene-section-head">
+                    <h3>4. 이미지 생성 설정</h3>
+                </div>
+                <div class="codex-scene-grid-3">
+                    <label class="codex-scene-label">이미지 생성 엔진
+                        <select class="text_pole" data-engine>
+                            <option value="codex">Codex</option>
+                            <option value="antigravity">안티그래비티</option>
+                        </select>
+                    </label>
+                    <label class="codex-scene-label"><span data-model-label>Codex 모델</span>
+                        <select class="text_pole" data-codex-model>
+                            <option value="">Codex 기본값</option>
+                        </select>
+                    </label>
+                    <label class="codex-scene-label"><span data-reasoning-label>Codex 리즈닝</span>
+                        <select class="text_pole" data-reasoning></select>
+                    </label>
+                </div>
+                <small class="codex-scene-model-status" data-model-status role="status" hidden></small>
+            </section>
+
+            <figure class="codex-scene-preview" data-preview hidden>
+                <div class="codex-scene-preview-frame">
+                    <img alt="생성한 장면 이미지">
+                </div>
+                <figcaption class="codex-scene-preview-caption">
+                    <a class="menu_button codex-scene-btn-sm" target="_blank" rel="noopener" data-image-link>원본 열기</a>
+                    <span class="codex-scene-preview-path" data-path></span>
+                </figcaption>
+            </figure>
         </div>
-        <section data-selection-panel hidden>
-            <label class="codex-scene-label">표시할 메시지
-                <select class="text_pole" data-selection-variant></select>
-            </label>
-            <label class="codex-scene-label">장면 선택
-                <textarea class="text_pole" data-selection-text rows="12" readonly></textarea>
-            </label>
-            <small>원하는 부분을 드래그하거나 길게 눌러 선택한 뒤 아래 버튼을 누르세요. 메시지 전체와 배경정보를 함께 전달하며, 선택한 동작을 중점 장면으로 지정합니다.</small>
-            <button type="button" class="menu_button" data-apply-selection>선택한 장면 적용</button>
-        </section>
-        <label class="codex-scene-label" data-selected-panel hidden>중점적으로 표현할 장면의 원문
-            <textarea class="text_pole" data-selected-source rows="5" readonly></textarea>
-        </label>
-        <label class="codex-scene-label">이미지 스타일
-            <select class="text_pole" data-image-style></select>
-        </label>
-        <div class="codex-scene-profile-row">
-            <button type="button" class="menu_button" data-draft>이미지 프롬프트 받기</button>
-            <label class="codex-scene-label">프롬프트 작성용 연결 프로필
-                <select class="text_pole" data-draft-profile></select>
-            </label>
-        </div>
-        <label class="codex-scene-label">영어 이미지 프롬프트
-            <textarea class="text_pole" data-english rows="6" spellcheck="false"></textarea>
-        </label>
-        <div class="codex-scene-profile-row">
-            <button type="button" class="menu_button" data-translate>번역하기</button>
-            <label class="codex-scene-label">번역용 연결 프로필
-                <select class="text_pole" data-profile></select>
-            </label>
-        </div>
-        <label class="codex-scene-label">한국어 번역 (검수용)
-            <textarea class="text_pole" data-korean rows="6"></textarea>
-        </label>
-        <button type="button" class="menu_button" data-rewrite>수정한 한국어를 영어에 반영</button>
-        <small>이미지 생성에는 위쪽 영어 프롬프트를 사용합니다.</small>
-        <label class="codex-scene-label">이미지 생성 엔진
-            <select class="text_pole" data-engine>
-                <option value="codex">Codex</option>
-                <option value="antigravity">안티그래비티</option>
-            </select>
-        </label>
-        <label class="codex-scene-label"><span data-model-label>Codex 모델</span>
-            <select class="text_pole" data-codex-model>
-                <option value="">Codex 기본값</option>
-            </select>
-        </label>
-        <label class="codex-scene-label"><span data-reasoning-label>Codex 리즈닝</span>
-            <select class="text_pole" data-reasoning></select>
-        </label>
-        <small data-model-status role="status" hidden></small>
-        <button type="button" class="menu_button" data-generate>이미지 생성</button>
-        <div data-status role="status" aria-live="polite"></div>
-        <figure data-preview hidden>
-            <img alt="생성한 장면 이미지">
-            <figcaption><a target="_blank" rel="noopener" data-image-link>원본 열기</a>
-                <span data-path></span>
-            </figcaption>
-        </figure>
-        <button type="button" class="menu_button codex-scene-close-bottom" data-close>닫기</button>`;
+
+        <footer class="codex-scene-footer">
+            <div class="codex-scene-status" data-status role="status" aria-live="polite"></div>
+            <div class="codex-scene-footer-actions">
+                <button type="button" class="menu_button codex-scene-btn-ghost" data-close>닫기</button>
+                <button type="button" class="menu_button codex-scene-btn-primary" data-generate>이미지 생성</button>
+            </div>
+        </footer>`;
     document.body.append(dialog);
     return dialog;
 }
@@ -110,9 +173,12 @@ function openDialog() {
 
 function initializeDialog() {
     const dialog = createDialog();
+    const referenceHost = dialog.querySelector('[data-reference-host]');
+    const references = createReferences(referenceHost, request);
     const scene = dialog.querySelector('[data-scene]');
     const refine = dialog.querySelector('[data-refine]');
     const selectionPanel = dialog.querySelector('[data-selection-panel]');
+    const closeSelection = dialog.querySelector('[data-close-selection]');
     const selectionText = dialog.querySelector('[data-selection-text]');
     const selectionVariant = dialog.querySelector('[data-selection-variant]');
     const applySelection = dialog.querySelector('[data-apply-selection]');
@@ -120,7 +186,25 @@ function initializeDialog() {
     const selectedPanel = dialog.querySelector('[data-selected-panel]');
     const selectedSource = dialog.querySelector('[data-selected-source]');
     const imageStyle = dialog.querySelector('[data-image-style]');
-    imageStyle.replaceChildren(...Object.entries(imageStyles).map(([id, style]) => new Option(style.label, id)));
+    const styleGroup = dialog.querySelector('[data-style-group]');
+    const styleButtons = Object.entries(imageStyles).map(([id, style]) => {
+        imageStyle.add(new Option(style.label, id));
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'codex-scene-segment';
+        button.setAttribute('role', 'radio');
+        button.dataset.styleId = id;
+        button.textContent = style.label;
+        button.onclick = () => {
+            if (busy || imageStyle.value === id) return;
+            imageStyle.value = id;
+            syncStyleButtons();
+            saveSetting('imageStyle', id);
+        };
+        return button;
+    });
+    styleGroup.replaceChildren(...styleButtons);
+
     const draft = dialog.querySelector('[data-draft]');
     const draftProfile = dialog.querySelector('[data-draft-profile]');
     const english = dialog.querySelector('[data-english]');
@@ -151,10 +235,20 @@ function initializeDialog() {
     let translationEnglish = '';
     let translationKorean = '';
 
+    function syncStyleButtons() {
+        for (const button of styleButtons) {
+            const active = button.dataset.styleId === imageStyle.value;
+            button.setAttribute('aria-checked', String(active));
+            button.dataset.active = String(active);
+        }
+    }
+
     function refreshButtons() {
+        references.lock(busy || Boolean(imageJob));
         draft.disabled = busy || !messages.length;
         refine.disabled = busy || !messages.length;
         applySelection.disabled = busy;
+        closeSelection.disabled = busy;
         selectionVariant.disabled = busy;
         resetSelection.disabled = busy;
         translate.disabled = busy || !english.value.trim() || !profile.value;
@@ -162,6 +256,7 @@ function initializeDialog() {
         generate.disabled = busy || !english.value.trim();
         scene.disabled = busy || !messages.length;
         imageStyle.disabled = busy;
+        styleButtons.forEach(button => { button.disabled = busy; });
         draftProfile.disabled = busy || draftProfile.options.length < 2;
         profile.disabled = busy || profile.options.length < 2;
         engine.disabled = busy || Boolean(imageJob);
@@ -257,7 +352,14 @@ function initializeDialog() {
 
     scene.onchange = clearSelection;
     resetSelection.onclick = clearSelection;
+    closeSelection.onclick = () => {
+        selectionPanel.hidden = true;
+    };
     refine.onclick = () => {
+        if (!selectionPanel.hidden) {
+            selectionPanel.hidden = true;
+            return;
+        }
         const message = messages[Number(scene.value)];
         const rendered = document.querySelector(`#chat .mes[mesid="${messageIds.get(message)}"] .mes_text`);
         messageVariants = getMessageVariants(message, rendered?.innerText ?? '');
@@ -305,6 +407,7 @@ function initializeDialog() {
     async function run(label, action) {
         if (busy) return;
         busy = true;
+        dialog.dataset.busy = 'true';
         status.dataset.error = 'false';
         status.textContent = label;
         refreshButtons();
@@ -315,6 +418,7 @@ function initializeDialog() {
             status.textContent = error.message || '요청에 실패했습니다.';
         } finally {
             busy = false;
+            dialog.dataset.busy = 'false';
             refreshButtons();
         }
     }
@@ -366,7 +470,7 @@ function initializeDialog() {
     });
 
     generate.onclick = () => run(`${engineLabel()}에서 이미지를 생성하고 있습니다…`, async () => {
-        if (!imageJob) imageJob = (await request('/jobs', { engine: engine.value, prompt: english.value, model: model.value || undefined, effort: reasoning.value || undefined })).id;
+        if (!imageJob) imageJob = (await request('/jobs', { engine: engine.value, prompt: english.value, references: await references.selected(), model: model.value || undefined, effort: reasoning.value || undefined })).id;
         for (;;) {
             let result;
             try {
@@ -388,6 +492,7 @@ function initializeDialog() {
                 preview.querySelector('[data-image-link]').href = url;
                 preview.querySelector('[data-path]').textContent = result.path;
                 preview.hidden = false;
+                preview.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                 imageJob = undefined;
                 return '이미지를 생성했습니다.';
             }
@@ -405,7 +510,10 @@ function initializeDialog() {
     }
 
     draftProfile.onchange = () => saveSetting('draftProfile', draftProfile.value);
-    imageStyle.onchange = () => saveSetting('imageStyle', imageStyle.value);
+    imageStyle.onchange = () => {
+        syncStyleButtons();
+        saveSetting('imageStyle', imageStyle.value);
+    };
     profile.onchange = () => {
         saveSetting('translationProfile', profile.value);
         refreshButtons();
@@ -443,9 +551,10 @@ function initializeDialog() {
                 const settings = context.extensionSettings?.[settingsKey];
                 engine.value = settings?.engine === 'antigravity' ? 'antigravity' : 'codex';
                 imageStyle.value = Object.hasOwn(imageStyles, settings?.imageStyle) ? settings.imageStyle : defaultImageStyle;
+                syncStyleButtons();
                 for (const [select, label, saved] of [
                     [draftProfile, '현재 RP 모델', settings?.draftProfile],
-                    [profile, profiles.length ? '연결 프로필 선택' : '사용 가능한 연결 프로필이 없습니다', settings?.translationProfile],
+                    [profile, profiles.length ? '번역 프로필 선택' : '사용 가능한 연결 프로필 없음', settings?.translationProfile],
                 ]) {
                     select.replaceChildren(new Option(label, ''), ...profiles.map(item => new Option(item.name, item.id)));
                     select.value = profiles.some(item => item.id === saved) ? saved : '';
@@ -473,6 +582,7 @@ function initializeDialog() {
             refreshButtons();
             updateReasoning();
             dialog.showModal();
+            if (!busy && !imageJob) void references.open();
             void loadModels();
         },
     };

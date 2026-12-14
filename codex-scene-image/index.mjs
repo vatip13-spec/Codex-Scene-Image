@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { collectAntigravityPng, getAntigravityModels, requestAntigravity } from './antigravity.mjs';
+import { installReferences, prepareReferences, referenceInstruction } from './references.mjs';
 
 export const info = {
     id: 'codex-scene-image',
@@ -176,7 +177,7 @@ function requestCodex(command, prefix, env, { job, prompt, model, effort } = {})
                 send({ id: 3, method: 'turn/start', params: {
                     threadId,
                     effort,
-                    input: [{ type: 'text', text: `${instruction}\n\nVisual brief:\n${prompt}`, text_elements: [] }],
+                    input: [{ type: 'text', text: `${instruction}\n${referenceInstruction(job)}\nVisual brief:\n${prompt}`, text_elements: [] }, ...(job.references ?? []).map(ref => ({ type: 'localImage', path: ref.path }))],
                 } });
                 return;
             }
@@ -344,7 +345,8 @@ export async function init(router) {
         }
     });
 
-    router.post('/jobs', (req, res) => {
+    installReferences(router);
+    router.post('/jobs', async (req, res) => {
         const engine = req.body?.engine ?? 'codex';
         if (!['codex', 'antigravity'].includes(engine)) return res.status(400).json({ error: '이미지 생성 엔진을 다시 선택해 주세요.' });
         const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
@@ -367,6 +369,14 @@ export async function init(router) {
         const directory = path.resolve(req.user.directories.root, 'codex-scene-images', id);
         const job = { id, owner, engine, startedAt: Date.now(), directory, file: path.join(directory, 'image.png'), state: 'running' };
         jobs.set(id, job);
+        try {
+            await mkdir(directory, { recursive: true, mode: 0o700 });
+            await prepareReferences(job, req);
+        } catch (error) {
+            jobs.delete(id);
+            await rm(directory, { recursive: true, force: true });
+            return res.status(400).json({ error: error.message });
+        }
         void runJob(job, prompt, model, effort);
         return res.status(202).json({ id, engine });
     });
