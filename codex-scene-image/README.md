@@ -1,11 +1,13 @@
-# 장면 이미지 CLI 서버 v0.3.0
+# 장면 이미지 CLI 서버 v0.4.1
+
+v0.4.1: 상대경로 사용자 데이터 폴더에서 레퍼런스 사진을 조회할 때 발생하던 sendFile 예외를 수정했습니다. 사진 조회의 파일 확인 및 예외 처리를 추가했습니다. 기존 사진과 목록은 그대로 사용합니다.
 
 UI에서 선택한 엔진에 따라 Codex CLI 또는 공식 Antigravity CLI를 호출해 PNG를 저장합니다. 서버 플러그인 ID와 설치 폴더 이름은 기존 `codex-scene-image`를 유지합니다.
 
 ## 설치 / 업데이트
 
-1. ZIP의 **index.mjs, antigravity.mjs 모두** `plugins/codex-scene-image/`에 덮어씁니다.
-2. UI v0.3.0 파일 전부도 기존 UI 폴더에 덮어씁니다.
+1. ZIP의 **index.mjs, antigravity.mjs, references.mjs**를 `plugins/codex-scene-image/`에 덮어씁니다.
+2. 기존 UI v0.4.0 또는 UI/UX 수정본을 그대로 사용할 수 있습니다.
 3. `config.yaml`에서 `enableServerPlugins: true`로 설정하고 실리태번 서버를 재시작한 뒤 브라우저를 새로고침합니다.
 4. 사용할 CLI 하나를 서버 컴퓨터의 같은 OS 계정으로 설치하고 로그인합니다. Codex는 `codex login`, 안티그래비티는 `agy`를 한 번 실행해 로그인합니다.
 

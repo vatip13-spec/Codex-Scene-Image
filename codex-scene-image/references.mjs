@@ -1,11 +1,11 @@
-import { mkdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, unlink, lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 
 const locks = new Map();
 const validId = value => typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value);
 const clean = (value, max) => typeof value === 'string' ? value.slice(0, max) : '';
-function location(req) { return path.join(req.user.directories.root, 'scene-references'); }
+function location(req) { return path.resolve(req.user.directories.root, 'scene-references'); }
 async function read(req) {
     try { return JSON.parse(await readFile(path.join(location(req), 'catalog.json'), 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') return { assets: [], chats: {} }; throw error; }
@@ -15,11 +15,26 @@ export function installReferences(router) {
         try { res.json(await read(req)); } catch { res.status(500).json({ error: '레퍼런스 목록을 읽지 못했습니다.' }); }
     });
     router.get('/references/:id/image', async (req, res) => {
-        if (!validId(req.params.id)) return res.sendStatus(404);
-        res.type('jpeg').set('X-Content-Type-Options', 'nosniff');
-        res.sendFile(path.join(location(req), `${req.params.id}.jpg`), error => {
-            if (error && !res.headersSent) res.sendStatus(404);
-        });
+        try {
+            if (!validId(req.params.id)) return res.sendStatus(404);
+            const root = location(req);
+            const file = path.join(root, `${req.params.id}.jpg`);
+            // A user data root can be relative to the ST working directory.
+            // Express sendFile requires an absolute path. Reject symlink files too.
+            if (!(await lstat(file)).isFile()) return res.sendStatus(404);
+            const [realRoot, realFile] = await Promise.all([realpath(root), realpath(file)]);
+            const relative = path.relative(realRoot, realFile);
+            if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return res.sendStatus(404);
+            res.type('jpeg').set('X-Content-Type-Options', 'nosniff');
+            return res.sendFile(realFile, error => {
+                if (error && !res.headersSent && !res.destroyed) res.sendStatus(404);
+            });
+        } catch (error) {
+            // Express 4 does not automatically catch rejected async handlers.
+            if (!res.headersSent && !res.destroyed) {
+                return res.sendStatus(['ENOENT', 'ENOTDIR'].includes(error.code) ? 404 : 500);
+            }
+        }
     });
     router.post('/references', async (req, res) => {
         const root = location(req);
