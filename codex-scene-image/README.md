@@ -1,4 +1,6 @@
-# 장면 이미지 CLI 서버 v0.4.1
+# 장면 이미지 CLI 서버 v0.4.2
+
+v0.4.2: 최종 CLI 전송 단계에서 신체 구성 지시를 추가합니다. Codex와 Antigravity 모두 동일한 지시를 받으며, 실제 내장 이미지 생성 도구의 프롬프트에 포함하도록 요청합니다. 앉은 자세의 골반·엉덩이 부피와 지지, 팔다리 연결·소유 관계, 가림과 원근을 다룹니다. 실제 도구가 지시를 따르는 정도와 인체 오류 감소는 실계정 생성 비교가 필요합니다.
 
 v0.4.1: 상대경로 사용자 데이터 폴더에서 레퍼런스 사진을 조회할 때 발생하던 sendFile 예외를 수정했습니다. 사진 조회의 파일 확인 및 예외 처리를 추가했습니다. 기존 사진과 목록은 그대로 사용합니다.
 
@@ -6,7 +8,7 @@ UI에서 선택한 엔진에 따라 Codex CLI 또는 공식 Antigravity CLI를 �
 
 ## 설치 / 업데이트
 
-1. ZIP의 **index.mjs, antigravity.mjs, references.mjs**를 `plugins/codex-scene-image/`에 덮어씁니다.
+1. ZIP의 **index.mjs, antigravity.mjs, references.mjs, generation-instructions.mjs**를 `plugins/codex-scene-image/`에 덮어씁니다.
 2. 기존 UI v0.4.0 또는 UI/UX 수정본을 그대로 사용할 수 있습니다.
 3. `config.yaml`에서 `enableServerPlugins: true`로 설정하고 실리태번 서버를 재시작한 뒤 브라우저를 새로고침합니다.
 4. 사용할 CLI 하나를 서버 컴퓨터의 같은 OS 계정으로 설치하고 로그인합니다. Codex는 `codex login`, 안티그래비티는 `agy`를 한 번 실행해 로그인합니다.

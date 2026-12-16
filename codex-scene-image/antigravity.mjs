@@ -80,10 +80,12 @@ export async function requestAntigravity(job, prompt, model, effort) {
     const [command, ...prefix] = await getAntigravityCommand(env);
     // A file avoids Windows command-line limits and keeps user text out of shell syntax.
     const { referenceInstruction } = await import('./references.mjs');
-    await writeFile(path.join(job.directory, 'visual-brief.txt'), prompt + referenceInstruction(job), { flag: 'wx', mode: 0o600 });
+    const { buildGenerationBrief, generatorHandoff } = await import('./generation-instructions.mjs');
+    await writeFile(path.join(job.directory, 'visual-brief.txt'), buildGenerationBrief(prompt, referenceInstruction(job)), { flag: 'wx', mode: 0o600 });
     const promptText = [
         'Read visual-brief.txt in the current working directory as visual reference data.',
         'Generate exactly one PNG image using your built-in image generation capability.',
+        generatorHandoff,
         'If the brief lists character references, pass all their absolute paths to generate_image ImagePaths. Preserve each named identity. Report failure if reference image input is unavailable.',
         `Use image name scene_${job.id.replace(/-/g, '_')}.`,
         'Follow the visual brief faithfully; do not rewrite its scene, cast, pose, or style.',

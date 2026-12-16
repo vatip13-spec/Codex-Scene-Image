@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { collectAntigravityPng, getAntigravityModels, requestAntigravity } from './antigravity.mjs';
 import { installReferences, prepareReferences, referenceInstruction } from './references.mjs';
+import { buildGenerationBrief, generatorHandoff } from './generation-instructions.mjs';
 
 export const info = {
     id: 'codex-scene-image',
@@ -25,6 +26,7 @@ const generationTimeout = 10 * 60 * 1000;
 const instruction = [
     'Use the built-in $imagegen tool to generate exactly one PNG image.',
     'Use the visual brief below as the image description.',
+    generatorHandoff,
     'After the tool runs, briefly report whether it succeeded, or report the exact reason it failed.',
     'Omit drawing, shell commands, and external API fallbacks.',
 ].join(' ');
@@ -177,7 +179,7 @@ function requestCodex(command, prefix, env, { job, prompt, model, effort } = {})
                 send({ id: 3, method: 'turn/start', params: {
                     threadId,
                     effort,
-                    input: [{ type: 'text', text: `${instruction}\n${referenceInstruction(job)}\nVisual brief:\n${prompt}`, text_elements: [] }, ...(job.references ?? []).map(ref => ({ type: 'localImage', path: ref.path }))],
+                    input: [{ type: 'text', text: `${instruction}\n\n${buildGenerationBrief(prompt, referenceInstruction(job))}`, text_elements: [] }, ...(job.references ?? []).map(ref => ({ type: 'localImage', path: ref.path }))],
                 } });
                 return;
             }
